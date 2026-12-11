@@ -1,0 +1,32 @@
+# Swift Package Manager & Xcode build artifacts
+.build/
+.swiftpm/
+Package.resolved
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+
+# App bundle distribution output
+dist/
+*.app/
+*.dmg
+*.pkg
+
+# macOS Finder & metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Local security vault, quarantine blobs & keys (never commit!)
+*.cmq
+*.cmvault
+*.key
+quarantine_index.json
+fim_baseline.json
+snapshots_index.json
+signatures.json
+Canary/
+Quarantine/
+Snapshots/
+Vault/
