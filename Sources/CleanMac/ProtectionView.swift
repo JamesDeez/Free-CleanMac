@@ -24,9 +24,9 @@ struct ProtectionView: View {
                     accentColor: AtmosphericPalette.solarMarigold.primaryColor,
                     secondaryColor: AtmosphericPalette.sunsetTangerine.primaryColor,
                     features: [
+                        HeroFeatureRow(icon: "checkmark.shield.fill", title: "Live Shield Dome (Downloads, Apps & USB)"),
                         HeroFeatureRow(icon: "ladybug.fill", title: "Malware, Entropy & Fileless Scanner"),
-                        HeroFeatureRow(icon: "lock.doc.fill", title: "Honeypots, FIM, Quarantine & Shredder"),
-                        HeroFeatureRow(icon: "network.badge.shield.half.filled", title: "Network EDR, Hardening, DLP & Vault")
+                        HeroFeatureRow(icon: "lock.doc.fill", title: "Auto-Quarantine, Honeypots, FIM & Vault")
                     ],
                     buttonTitle: "Scan",
                     secondaryButtonTitle: "Open Security Suite",
@@ -144,6 +144,93 @@ struct ProtectionView: View {
     private var malwareAndShredderTab: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
+                // Real-Time Live Shield Dome Card
+                GlassCard(padding: 16, cornerRadius: 16) {
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .fill((state.liveShieldEnabled ? AppTheme.accentEmerald : AppTheme.accentAmber).opacity(0.22))
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: state.liveShieldEnabled ? "checkmark.shield.fill" : "shield.slash.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(state.liveShieldEnabled ? AppTheme.accentEmerald : AppTheme.accentAmber)
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 8) {
+                                    Text("Live Shield Dome")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                    Text(state.liveShieldEnabled ? "ACTIVE" : "PAUSED")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(state.liveShieldEnabled ? .black : .white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(state.liveShieldEnabled ? AppTheme.accentEmerald : AppTheme.accentAmber))
+                                }
+                                Text("Watches ~/Downloads & ~/Desktop in real time, verifies every launched app's code signature, and monitors running processes.")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+
+                            Spacer()
+
+                            Toggle("", isOn: Binding(
+                                get: { state.liveShieldEnabled },
+                                set: { state.setLiveShieldEnabled($0) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                        }
+
+                        HStack(spacing: 14) {
+                            domePill(label: "Downloads & Desktop", active: state.liveShieldEnabled, count: state.liveFilesScannedCount)
+                            domePill(label: "App Launch Check", active: state.liveShieldEnabled, count: state.liveAppsVerifiedCount)
+                            domePill(label: "USB Auto-Scan", active: state.usbAutoScanEnabled, count: nil)
+                            domePill(label: "Honeypots", active: state.honeypotArmed, count: nil)
+                            Spacer()
+                            Toggle("Auto-Quarantine Critical", isOn: $state.autoQuarantineCritical)
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.88))
+                        }
+
+                        if !state.liveShieldEvents.isEmpty {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Live Activity")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.55))
+
+                                ForEach(state.liveShieldEvents.prefix(5)) { ev in
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(ev.isThreat ? AppTheme.accentCoral : AppTheme.accentEmerald)
+                                            .frame(width: 6, height: 6)
+                                        Text(ev.kind.rawValue)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(ev.isThreat ? AppTheme.accentCoral : AppTheme.accentSky)
+                                        Text(ev.title)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.white.opacity(0.92))
+                                            .lineLimit(1)
+                                        Text("• \(ev.detail)")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.58))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer()
+                                        Text(ev.timestamp, style: .time)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.white.opacity(0.45))
+                                    }
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
+                }
+
                 // Scanner Action Card
                 GlassCard(padding: 16, cornerRadius: 16) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -998,6 +1085,20 @@ struct ProtectionView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
+    }
+
+    private func domePill(label: String, active: Bool, count: Int?) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(active ? AppTheme.accentEmerald : Color.white.opacity(0.28))
+                .frame(width: 6, height: 6)
+            Text(count.map { "\(label) (\($0))" } ?? label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.white.opacity(active ? 0.9 : 0.5))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Color.white.opacity(0.08)))
     }
 
     private func severityBadge(_ severity: ThreatSeverity) -> some View {

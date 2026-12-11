@@ -74,9 +74,23 @@ struct MenuBarPopoverView: View {
                         .font(.system(size: 16, weight: .semibold, design: .rounded))
                         .foregroundStyle(AppTheme.healthColor(for: state.metrics.healthStatus))
                 }
-                Text(state.metrics.macDisplayName)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.62))
+                HStack(spacing: 6) {
+                    Text(state.metrics.macDisplayName)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.66))
+                    if state.liveShieldEnabled {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 9.5))
+                            Text("Shield On")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(AppTheme.accentEmerald)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(AppTheme.accentEmerald.opacity(0.16)))
+                    }
+                }
             }
 
             Spacer()

@@ -118,6 +118,11 @@ final class AppState {
     // Protection & Antivirus Suite
     var protectionEntered = false
     var protectionTab: ProtectionTab = .scanner
+    var liveShieldEnabled = true
+    var autoQuarantineCritical = true
+    var liveShieldEvents: [LiveShieldEvent] = []
+    var liveFilesScannedCount = 0
+    var liveAppsVerifiedCount = 0
     var isScanningThreats = false
     var threatScanStatus = ""
     var threatFindings: [ThreatFinding] = []
@@ -162,16 +167,21 @@ final class AppState {
     private let networkEDR = NetworkEDRInspector()
     private let hardeningAudit = SystemHardeningAuditService()
     private let passwordVault = LocalPasswordVaultService()
+    private let liveDirectoryWatcher = LiveDirectoryWatcher()
     private var metricsTask: Task<Void, Never>?
     private var speedTestTask: Task<Void, Never>?
     private var clipboardTask: Task<Void, Never>?
+    private var liveProcessTask: Task<Void, Never>?
     private var usbObserver: NSObjectProtocol?
+    private var appLaunchObserver: NSObjectProtocol?
+    private var alertedFilelessPIDs: Set<Int32> = []
     private var lastClipboardChangeCount: Int = NSPasteboard.general.changeCount
 
     init() {
         startMetricsPolling()
         loadInitialSecurityData()
         startUSBMountWatcher()
+        setLiveShieldEnabled(true)
     }
 
     // MARK: - Computed Properties
@@ -685,9 +695,227 @@ final class AppState {
             guard let volumeURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.usbAutoScanEnabled else { return }
+                self.recordLiveEvent(
+                    LiveShieldEvent(
+                        kind: .usbScanned,
+                        title: "USB Mounted: \(volumeURL.lastPathComponent)",
+                        detail: "Auto-scanning newly mounted external drive…"
+                    )
+                )
                 self.showBanner("External drive '\(volumeURL.lastPathComponent)' mounted — scanning for threats…")
                 await self.scanThreats(in: [volumeURL], includeProcesses: false)
             }
+        }
+    }
+
+    // MARK: - Real-Time Live Shield Dome (Downloads, Desktop, App Launches & Fileless Processes)
+
+    func setLiveShieldEnabled(_ enabled: Bool) {
+        liveShieldEnabled = enabled
+        liveDirectoryWatcher.stop()
+        liveProcessTask?.cancel()
+        liveProcessTask = nil
+        if let appLaunchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appLaunchObserver)
+            self.appLaunchObserver = nil
+        }
+
+        guard enabled else {
+            showBanner("Live Shield Dome paused.")
+            return
+        }
+
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let watchedDirs = [
+            home.appendingPathComponent("Downloads"),
+            home.appendingPathComponent("Desktop")
+        ]
+
+        liveDirectoryWatcher.start(watching: watchedDirs) { [weak self] newFileURL in
+            Task { @MainActor [weak self] in
+                await self?.handleLiveNewFile(newFileURL)
+            }
+        }
+
+        // Watch every app launched on macOS and verify its code signature in real time
+        appLaunchObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  let bundleURL = app.bundleURL,
+                  app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+            let appName = app.localizedName ?? bundleURL.lastPathComponent
+            Task { @MainActor [weak self] in
+                await self?.handleLiveAppLaunch(name: appName, bundleURL: bundleURL)
+            }
+        }
+
+        // Background fileless script process monitor (every 12s) + directory sweep fallback
+        liveProcessTask = Task.detached(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(12))
+                guard let self, !Task.isCancelled else { break }
+
+                self.liveDirectoryWatcher.sweepNow { [weak self] newFileURL in
+                    Task { @MainActor [weak self] in
+                        await self?.handleLiveNewFile(newFileURL)
+                    }
+                }
+
+                let procFindings = self.malwareScanner.scanRunningProcesses()
+                if !procFindings.isEmpty {
+                    await MainActor.run {
+                        for finding in procFindings {
+                            if let pid = finding.pid, self.alertedFilelessPIDs.insert(pid).inserted {
+                                self.threatFindings.insert(finding, at: 0)
+                                self.recordLiveEvent(
+                                    LiveShieldEvent(
+                                        kind: .processAlert,
+                                        title: finding.title,
+                                        detail: finding.detail,
+                                        isThreat: true
+                                    )
+                                )
+                                self.showBanner("Live Shield: \(finding.title)", isError: true)
+                                self.postSystemNotification(title: "CleanMac Live Shield Alert", body: finding.title)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleLiveNewFile(_ url: URL) async {
+        // Brief settle delay so macOS finishes flushing newly written download metadata
+        try? await Task.sleep(for: .milliseconds(350))
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+
+        let scanner = malwareScanner
+        let findings: [ThreatFinding] = await Task.detached(priority: .userInitiated) {
+            if url.pathExtension.lowercased() == "app" {
+                return scanner.verifyAppBundleSignature(url).map { [$0] } ?? []
+            }
+            return scanner.inspectFile(url)
+        }.value
+
+        liveFilesScannedCount += 1
+
+        if findings.isEmpty {
+            recordLiveEvent(
+                LiveShieldEvent(
+                    kind: .downloadScanned,
+                    title: url.lastPathComponent,
+                    detail: "Scanned automatically — No threats detected"
+                )
+            )
+            return
+        }
+
+        for finding in findings {
+            if !threatFindings.contains(where: { $0.targetPath == finding.targetPath && $0.title == finding.title }) {
+                threatFindings.insert(finding, at: 0)
+            }
+
+            if autoQuarantineCritical && finding.severity == .critical, let fileURL = finding.url {
+                do {
+                    _ = try quarantineService.quarantine(fileURL: fileURL, reason: "Live Shield: \(finding.title)")
+                    quarantineEntries = quarantineService.listEntries()
+                    threatFindings.removeAll { $0.id == finding.id }
+                    recordLiveEvent(
+                        LiveShieldEvent(
+                            kind: .quarantined,
+                            title: "Quarantined \(url.lastPathComponent)",
+                            detail: "\(finding.title) — Encrypted in AES-256 Quarantine Vault",
+                            isThreat: true
+                        )
+                    )
+                    showBanner("Live Shield auto-quarantined '\(url.lastPathComponent)' (\(finding.title))!", isError: true)
+                    postSystemNotification(
+                        title: "Threat Quarantined by CleanMac",
+                        body: "\(url.lastPathComponent) matched \(finding.title) and was locked in Quarantine."
+                    )
+                    continue
+                } catch {
+                    // Fall through to normal threat alert if quarantine failed
+                }
+            }
+
+            recordLiveEvent(
+                LiveShieldEvent(
+                    kind: .threatBlocked,
+                    title: "\(finding.title) — \(url.lastPathComponent)",
+                    detail: finding.detail,
+                    isThreat: true
+                )
+            )
+            showBanner("Live Shield detected '\(finding.title)' in \(url.lastPathComponent)!", isError: true)
+            postSystemNotification(
+                title: "CleanMac Live Shield Warning",
+                body: "\(finding.title) detected in \(url.lastPathComponent)."
+            )
+        }
+    }
+
+    private func handleLiveAppLaunch(name: String, bundleURL: URL) async {
+        // Skip Apple's sealed /System/Applications bundles to keep noise low
+        if bundleURL.path.hasPrefix("/System/") { return }
+
+        let scanner = malwareScanner
+        let finding = await Task.detached(priority: .utility) {
+            scanner.verifyAppBundleSignature(bundleURL)
+        }.value
+
+        liveAppsVerifiedCount += 1
+
+        if let finding, finding.severity >= .high {
+            if !threatFindings.contains(where: { $0.targetPath == finding.targetPath }) {
+                threatFindings.insert(finding, at: 0)
+            }
+            recordLiveEvent(
+                LiveShieldEvent(
+                    kind: .threatBlocked,
+                    title: "Tampered App Launched: \(name)",
+                    detail: finding.detail,
+                    isThreat: true
+                )
+            )
+            showBanner("Live Shield Warning: '\(name)' has a tampered code signature!", isError: true)
+            postSystemNotification(
+                title: "CleanMac App Launch Alert",
+                body: "\(name) failed macOS code-signature verification."
+            )
+        } else {
+            recordLiveEvent(
+                LiveShieldEvent(
+                    kind: .appLaunched,
+                    title: name,
+                    detail: finding == nil ? "Code signature verified on launch" : "Launched (unsigned developer/local app)"
+                )
+            )
+        }
+    }
+
+    private func recordLiveEvent(_ event: LiveShieldEvent) {
+        liveShieldEvents.insert(event, at: 0)
+        if liveShieldEvents.count > 40 {
+            liveShieldEvents = Array(liveShieldEvents.prefix(40))
+        }
+    }
+
+    private func postSystemNotification(title: String, body: String) {
+        let escapedTitle = title.replacingOccurrences(of: "\"", with: "\\\"")
+        let escapedBody = body.replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "display notification \"\(escapedBody)\" with title \"\(escapedTitle)\" sound name \"Submarine\""
+        Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", script]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
         }
     }
 

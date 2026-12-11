@@ -2,6 +2,15 @@
 
 All notable changes and development milestones for **Free CleanMac** are documented in this file.
 
+## [v1.1.0] - 2026-12-11
+### Added
+- **Real-Time Live Shield Dome**:
+  - Added `LiveDirectoryWatcher` watching `~/Downloads` and `~/Desktop` in real time (`DispatchSource`), ignoring in-progress browser downloads (`.crdownload`, `.download`, `.part`) and auto-scanning every newly completed file the moment it lands.
+  - Added **Real-Time App Launch Signature Verification** (`NSWorkspace.didLaunchApplicationNotification` + `/usr/bin/codesign --verify --strict`) to audit apps as they open.
+  - Added background **Fileless Script Process Guard** monitoring running processes for malicious in-memory command lines.
+  - Added **Auto-Quarantine Critical Threats** toggle (automatically locks Critical detections into the AES-256 Quarantine Vault and sends a native macOS notification banner), a real-time **Live Activity** feed in Protection, and a **Shield On** badge in the Menu Bar popover.
+- Expanded verification test suite to **14 passing unit tests**.
+
 ## [v1.0.0] - 2026-12-11
 ### Added
 - **Admin Elevation for Protected Apps**: Automatic native macOS Administrator Password / Touch ID fallback in `SafetyGuard` & `AppUninstallerService` when uninstalling `root`-owned or Mac App Store apps in `/Applications`, plus graceful quit of running apps prior to removal.

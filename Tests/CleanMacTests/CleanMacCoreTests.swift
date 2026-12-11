@@ -356,6 +356,46 @@ func testARPSpoofingDLPAndEncryptedVault() async throws {
     try expect(loaded.count == 1 && loaded[0].password == pw, "Encrypted password vault round-trip must preserve credentials")
 }
 
+func testLiveDirectoryWatcherDetectsDownloadsAndIgnoresPartials() async throws {
+    let tempRoot = try makeTempRoot()
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    let downloads = tempRoot.appendingPathComponent("Downloads")
+    try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+
+    try expect(LiveDirectoryWatcher.shouldIgnore(filename: "Unconfirmed 123.crdownload"), "Should ignore .crdownload")
+    try expect(LiveDirectoryWatcher.shouldIgnore(filename: "file.download"), "Should ignore .download")
+    try expect(LiveDirectoryWatcher.shouldIgnore(filename: ".DS_Store"), "Should ignore dotfiles")
+    try expect(!LiveDirectoryWatcher.shouldIgnore(filename: "installer.dmg"), "Should scan completed downloads")
+
+    final class Box: @unchecked Sendable {
+        let lock = NSLock()
+        var seen: [String] = []
+        func add(_ name: String) {
+            lock.lock()
+            seen.append(name)
+            lock.unlock()
+        }
+    }
+
+    let box = Box()
+    let watcher = LiveDirectoryWatcher()
+    watcher.start(watching: [downloads]) { url in
+        box.add(url.lastPathComponent)
+    }
+    defer { watcher.stop() }
+
+    // Create a partial download (must be ignored) and a completed file (must be caught)
+    try Data("partial".utf8).write(to: downloads.appendingPathComponent("movie.crdownload"))
+    try Data(MalwareScannerService.eicarString.utf8).write(to: downloads.appendingPathComponent("fresh_file.txt"))
+    watcher.sweepNow { url in
+        box.add(url.lastPathComponent)
+    }
+
+    try expect(box.seen.contains("fresh_file.txt"), "Watcher must detect newly completed file")
+    try expect(!box.seen.contains("movie.crdownload"), "Watcher must ignore partial .crdownload file")
+}
+
 // MARK: - Runner
 
 @main
@@ -374,7 +414,8 @@ struct CleanMacTestRunner {
             ("MalwareScanner detects EICAR, scripts & Shannon entropy", testMalwareSignatureScriptAndEntropy),
             ("Quarantine AES-256 round-trip & 3-pass SecureFileShredder", testQuarantineRoundTripAndSecureShredder),
             ("FileIntegrityService tamper detection & Rollback Snapshots", testFIMAndRollbackSnapshots),
-            ("ARP Spoofing, DLP Luhn/Token scanner & AES-256 Password Vault", testARPSpoofingDLPAndEncryptedVault)
+            ("ARP Spoofing, DLP Luhn/Token scanner & AES-256 Password Vault", testARPSpoofingDLPAndEncryptedVault),
+            ("LiveDirectoryWatcher detects completed downloads & ignores partials", testLiveDirectoryWatcherDetectsDownloadsAndIgnoresPartials)
         ]
 
         var passed = 0
