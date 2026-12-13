@@ -8,7 +8,7 @@ struct MenuBarPopoverView: View {
     let onRequestWindow: () -> NSWindow?
     let onOpenMainWindow: () -> Void
 
-    @State private var showNetworkDrawer = false
+    @State private var activeDrawer: SideDrawerKind?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,24 +40,24 @@ struct MenuBarPopoverView: View {
         .preferredColorScheme(.dark)
     }
 
-    private func toggleNetworkDrawer() {
-        if showNetworkDrawer {
-            closeNetworkDrawer()
+    private func toggleDrawer(_ kind: SideDrawerKind) {
+        if activeDrawer == kind {
+            closeDrawer()
         } else {
-            openNetworkDrawer()
+            openDrawer(kind)
         }
     }
 
-    private func openNetworkDrawer() {
+    private func openDrawer(_ kind: SideDrawerKind) {
         guard let window = onRequestWindow() else { return }
-        showNetworkDrawer = true
-        drawerController.show(attachedTo: window, state: state) {
-            showNetworkDrawer = false
+        activeDrawer = kind
+        drawerController.show(kind: kind, attachedTo: window, state: state) {
+            activeDrawer = nil
         }
     }
 
-    private func closeNetworkDrawer() {
-        showNetworkDrawer = false
+    private func closeDrawer() {
+        activeDrawer = nil
         drawerController.hide(animated: true)
     }
 
@@ -238,35 +238,46 @@ struct MenuBarPopoverView: View {
     }
 
     private var batteryCard: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: batteryIconName)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(state.metrics.batteryIsCharging ? AppTheme.accentEmerald : .white.opacity(0.82))
-                .frame(width: 20)
-                .padding(.top, 2)
+        Button {
+            toggleDrawer(.battery)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: batteryIconName)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(state.metrics.batteryIsCharging ? AppTheme.accentEmerald : .white.opacity(0.82))
+                    .frame(width: 20)
+                    .padding(.top, 2)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text("Battery")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.95))
-                    Spacer()
-                    if let pct = state.metrics.batteryPercent {
-                        Text("\(pct)%")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.85))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text("Battery")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                        Spacer()
+                        if let pct = state.metrics.batteryPercent {
+                            Text("\(pct)%")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
                     }
+                    Text(state.metrics.batteryTimeDescription)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.74))
+                        .lineLimit(1)
                 }
-                Text(state.metrics.batteryTimeDescription)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.74))
-                    .lineLimit(1)
             }
+            .padding(13)
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
+            .tahoeGlassSurface(cornerRadius: 16, interactive: true)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(activeDrawer == .battery ? AppTheme.accentEmerald.opacity(0.85) : Color.clear, lineWidth: 1.4)
+                    .animation(.easeInOut(duration: 0.2), value: activeDrawer)
+            )
         }
-        .padding(13)
-        .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
-        .tahoeGlassSurface(cornerRadius: 16, interactive: false)
+        .buttonStyle(.plain)
+        .help("Click to see apps using the most battery energy")
     }
 
     private var cpuCard: some View {
@@ -302,7 +313,7 @@ struct MenuBarPopoverView: View {
     private var networkCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                toggleNetworkDrawer()
+                toggleDrawer(.network)
             } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
@@ -345,7 +356,7 @@ struct MenuBarPopoverView: View {
             Spacer(minLength: 4)
 
             HStack {
-                if let result = state.lastSpeedTestResult, !state.isRunningSpeedTest, !showNetworkDrawer {
+                if let result = state.lastSpeedTestResult, !state.isRunningSpeedTest, activeDrawer != .network {
                     Text(String(format: "%.0f Mbps", result.downloadMbps))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(AppTheme.accentEmerald)
@@ -355,7 +366,7 @@ struct MenuBarPopoverView: View {
                     if state.isRunningSpeedTest {
                         state.stopNetworkSpeedTest()
                     } else {
-                        openNetworkDrawer()
+                        openDrawer(.network)
                         state.runNetworkSpeedTest()
                     }
                 } label: {
@@ -374,8 +385,8 @@ struct MenuBarPopoverView: View {
         .tahoeGlassSurface(cornerRadius: 16, interactive: true)
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(showNetworkDrawer ? AppTheme.accentSky.opacity(0.85) : Color.clear, lineWidth: 1.4)
-                .animation(.easeInOut(duration: 0.2), value: showNetworkDrawer)
+                .strokeBorder(activeDrawer == .network ? AppTheme.accentSky.opacity(0.85) : Color.clear, lineWidth: 1.4)
+                .animation(.easeInOut(duration: 0.2), value: activeDrawer)
         )
     }
 

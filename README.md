@@ -63,6 +63,9 @@ Free CleanMac is designed to feel completely native on **macOS Tahoe (macOS 26)*
 
 ### 3. Live Menu Bar Monitor & Network Speed Test
 - **At-a-Glance Bento Cards**: Live **Mac Health** status, **Macintosh HD** free space (`Free Up`), **Memory Pressure %** (`Optimize`), **Battery % & Time Remaining** (`IOKit`), **CPU Load %**, **External Drives** (with one-click Eject), and **Wi-Fi** throughput.
+- **Built-in Native Battery & Energy Drawer**:
+  - Click the **Battery** card in the Menu Bar popover to slide out live **IOKit `AppleSmartBattery`** hardware power draw (`Watts`), battery health %, and cycle count.
+  - Groups helper processes into their parent apps (e.g. browser renderers) and displays each top consumer's energy share, estimated **Watts**, and **estimated battery hours/minutes cost**, with one-click **Quit**.
 - **Built-in Native Speed Test Drawer**:
   - Real `CoreWLAN` Wi-Fi security audit (`WPA3`, `WPA2`, etc.)
   - Live cumulative & real-time **Download** and **Upload** area sparklines

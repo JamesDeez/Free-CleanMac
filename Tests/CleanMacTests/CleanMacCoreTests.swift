@@ -396,6 +396,35 @@ func testLiveDirectoryWatcherDetectsDownloadsAndIgnoresPartials() async throws {
     try expect(!box.seen.contains("movie.crdownload"), "Watcher must ignore partial .crdownload file")
 }
 
+func testBatteryEnergyConsumersAndHoursCalculation() async throws {
+    let groupedName = SystemMetricsCollector.normalizeAppGroupName(
+        fromExecutablePath: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)"
+    )
+    try expect(groupedName == "Google Chrome", "Expected helper path to group into 'Google Chrome', got '\(groupedName)'")
+
+    let details = BatteryHealthDetails(
+        powerDrawWatts: 20.0,
+        remainingWh: 60.0,
+        fullCapacityWh: 70.0,
+        cycleCount: 55,
+        healthPercent: 98,
+        isExternalPower: false
+    )
+    let items = SystemMetricsCollector.computeEnergyConsumers(
+        groupedCPU: [
+            (name: "Google Chrome", cpu: 60.0, count: 6, bundleID: "com.google.Chrome", appURL: nil, canQuit: true),
+            (name: "Spotify", cpu: 20.0, count: 2, bundleID: "com.spotify.client", appURL: nil, canQuit: true)
+        ],
+        batteryDetails: details
+    )
+    try expect(items.count == 2, "Expected 2 energy consumers")
+    try expect(items[0].appName == "Google Chrome", "Top consumer should be Chrome")
+    try expect(items[0].energySharePercent > 70.0, "Chrome should represent 75% of active CPU share")
+    try expect(items[0].estimatedWatts > 8.0, "Chrome should have realistic Watt estimate")
+    try expect(items[0].estimatedBatteryHoursImpact > 1.0, "Chrome should show > 1h battery impact under 20W load")
+    try expect(items[0].formattedHoursImpact.contains("h"), "Formatted impact should include hours")
+}
+
 // MARK: - Runner
 
 @main
@@ -415,7 +444,8 @@ struct CleanMacTestRunner {
             ("Quarantine AES-256 round-trip & 3-pass SecureFileShredder", testQuarantineRoundTripAndSecureShredder),
             ("FileIntegrityService tamper detection & Rollback Snapshots", testFIMAndRollbackSnapshots),
             ("ARP Spoofing, DLP Luhn/Token scanner & AES-256 Password Vault", testARPSpoofingDLPAndEncryptedVault),
-            ("LiveDirectoryWatcher detects completed downloads & ignores partials", testLiveDirectoryWatcherDetectsDownloadsAndIgnoresPartials)
+            ("LiveDirectoryWatcher detects completed downloads & ignores partials", testLiveDirectoryWatcherDetectsDownloadsAndIgnoresPartials),
+            ("Battery energy impact & battery-hours estimation", testBatteryEnergyConsumersAndHoursCalculation)
         ]
 
         var passed = 0

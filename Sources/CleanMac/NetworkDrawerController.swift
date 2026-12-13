@@ -191,13 +191,19 @@ private final class KeyableGlassPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-// MARK: - Anchored Side Network Speed Test Drawer
+// MARK: - Anchored Side Drawer (Network Speed Test & Battery Energy)
+
+enum SideDrawerKind: Equatable {
+    case network
+    case battery
+}
 
 @MainActor
 final class NetworkDrawerWindowController {
     private var panel: NSPanel?
     private weak var parentWindow: NSWindow?
     private var isShowing = false
+    private var activeKind: SideDrawerKind?
     private var onDismissCallback: (() -> Void)?
 
     private let drawerWidth: CGFloat = 344
@@ -205,15 +211,35 @@ final class NetworkDrawerWindowController {
     private let gap: CGFloat = 10
 
     var isVisible: Bool { isShowing }
+    var currentKind: SideDrawerKind? { isShowing ? activeKind : nil }
     var panelWindow: NSWindow? { panel }
 
-    func show(attachedTo parent: NSWindow, state: AppState, onDismiss: @escaping () -> Void) {
+    func show(
+        kind: SideDrawerKind = .network,
+        attachedTo parent: NSWindow,
+        state: AppState,
+        onDismiss: @escaping () -> Void
+    ) {
         self.parentWindow = parent
         self.onDismissCallback = onDismiss
 
         let targetFrame = computeFrame(relativeTo: parent)
+        let contentView = makeDrawerView(kind: kind, state: state)
 
-        if panel == nil {
+        if let existingPanel = panel {
+            // Update SwiftUI content cleanly when switching between Network & Battery drawers
+            let hosting = NSHostingView(rootView: contentView)
+            hosting.frame = NSRect(origin: .zero, size: targetFrame.size)
+            hosting.autoresizingMask = [.width, .height]
+            existingPanel.contentView = hosting
+
+            // If already visible and simply switching drawer kinds, swap cleanly in place
+            if isShowing && activeKind != kind {
+                activeKind = kind
+                existingPanel.setFrame(targetFrame, display: true)
+                return
+            }
+        } else {
             let newPanel = KeyableGlassPanel(
                 contentRect: targetFrame,
                 styleMask: [.borderless, .nonactivatingPanel],
@@ -228,10 +254,7 @@ final class NetworkDrawerWindowController {
             newPanel.appearance = NSAppearance(named: .darkAqua)
             newPanel.hidesOnDeactivate = false
 
-            let rootView = NetworkDetailDrawerView(state: state) { [weak self] in
-                self?.hide(animated: true)
-            }
-            let hosting = NSHostingView(rootView: rootView)
+            let hosting = NSHostingView(rootView: contentView)
             hosting.frame = NSRect(origin: .zero, size: targetFrame.size)
             hosting.autoresizingMask = [.width, .height]
             newPanel.contentView = hosting
@@ -239,6 +262,7 @@ final class NetworkDrawerWindowController {
         }
 
         guard let panel else { return }
+        activeKind = kind
         isShowing = true
 
         // Start tucked slightly behind the right popover & smoothly glide/fade out from the right
@@ -261,9 +285,27 @@ final class NetworkDrawerWindowController {
         }
     }
 
+    private func makeDrawerView(kind: SideDrawerKind, state: AppState) -> AnyView {
+        switch kind {
+        case .network:
+            return AnyView(
+                NetworkDetailDrawerView(state: state) { [weak self] in
+                    self?.hide(animated: true)
+                }
+            )
+        case .battery:
+            return AnyView(
+                BatteryEnergyDrawerView(state: state) { [weak self] in
+                    self?.hide(animated: true)
+                }
+            )
+        }
+    }
+
     func hide(animated: Bool = true) {
         guard let panel, isShowing else { return }
         isShowing = false
+        activeKind = nil
         onDismissCallback?()
 
         let currentFrame = panel.frame

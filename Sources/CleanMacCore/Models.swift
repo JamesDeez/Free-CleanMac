@@ -393,6 +393,89 @@ public struct LaunchAgentItem: Identifiable, Hashable, Sendable {
 
 // MARK: - Live System Metrics
 
+public struct EnergyConsumerItem: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let appName: String
+    public let bundleIdentifier: String?
+    public let appURL: URL?
+    public let cpuPercent: Double
+    public let energySharePercent: Double
+    public let estimatedWatts: Double
+    public let estimatedBatteryHoursImpact: Double
+    public let processCount: Int
+    public let canQuit: Bool
+
+    public init(
+        appName: String,
+        bundleIdentifier: String? = nil,
+        appURL: URL? = nil,
+        cpuPercent: Double,
+        energySharePercent: Double,
+        estimatedWatts: Double,
+        estimatedBatteryHoursImpact: Double,
+        processCount: Int = 1,
+        canQuit: Bool = false
+    ) {
+        self.id = bundleIdentifier ?? appName
+        self.appName = appName
+        self.bundleIdentifier = bundleIdentifier
+        self.appURL = appURL
+        self.cpuPercent = cpuPercent
+        self.energySharePercent = energySharePercent
+        self.estimatedWatts = estimatedWatts
+        self.estimatedBatteryHoursImpact = estimatedBatteryHoursImpact
+        self.processCount = processCount
+        self.canQuit = canQuit
+    }
+
+    public var formattedHoursImpact: String {
+        let totalMinutes = Int(round(estimatedBatteryHoursImpact * 60.0))
+        if totalMinutes < 1 {
+            return "<1m"
+        }
+        let h = totalMinutes / 60
+        let m = totalMinutes % 60
+        if h > 0 {
+            return m > 0 ? "\(h)h \(m)m" : "\(h)h"
+        }
+        return "\(m)m"
+    }
+}
+
+public struct BatteryHealthDetails: Hashable, Sendable {
+    public let powerDrawWatts: Double
+    public let remainingWh: Double
+    public let fullCapacityWh: Double
+    public let cycleCount: Int?
+    public let healthPercent: Int?
+    public let isExternalPower: Bool
+
+    public static let empty = BatteryHealthDetails(
+        powerDrawWatts: 0,
+        remainingWh: 0,
+        fullCapacityWh: 0,
+        cycleCount: nil,
+        healthPercent: nil,
+        isExternalPower: false
+    )
+
+    public init(
+        powerDrawWatts: Double,
+        remainingWh: Double,
+        fullCapacityWh: Double,
+        cycleCount: Int?,
+        healthPercent: Int?,
+        isExternalPower: Bool
+    ) {
+        self.powerDrawWatts = powerDrawWatts
+        self.remainingWh = remainingWh
+        self.fullCapacityWh = fullCapacityWh
+        self.cycleCount = cycleCount
+        self.healthPercent = healthPercent
+        self.isExternalPower = isExternalPower
+    }
+}
+
 public struct ProcessSnapshot: Identifiable, Hashable, Sendable {
     public let id: Int32
     public let name: String
@@ -446,6 +529,8 @@ public struct SystemMetricsSnapshot: Sendable {
     public let batteryPercent: Int?
     public let batteryIsCharging: Bool
     public let batteryTimeDescription: String
+    public let batteryDetails: BatteryHealthDetails
+    public let topEnergyConsumers: [EnergyConsumerItem]
     public let networkName: String
     public let networkConnectionType: String
     public let wifiSecurityLabel: String
@@ -495,6 +580,8 @@ public struct SystemMetricsSnapshot: Sendable {
         batteryPercent: nil,
         batteryIsCharging: false,
         batteryTimeDescription: "AC Power",
+        batteryDetails: .empty,
+        topEnergyConsumers: [],
         networkName: "Wi-Fi",
         networkConnectionType: "Wi-Fi connection",
         wifiSecurityLabel: "Protected Wi-Fi",
@@ -525,6 +612,8 @@ public struct SystemMetricsSnapshot: Sendable {
         batteryPercent: Int?,
         batteryIsCharging: Bool,
         batteryTimeDescription: String = "AC Power",
+        batteryDetails: BatteryHealthDetails = .empty,
+        topEnergyConsumers: [EnergyConsumerItem] = [],
         networkName: String = "Wi-Fi",
         networkConnectionType: String = "Wi-Fi connection",
         wifiSecurityLabel: String = "Protected Wi-Fi",
@@ -553,6 +642,8 @@ public struct SystemMetricsSnapshot: Sendable {
         self.batteryPercent = batteryPercent
         self.batteryIsCharging = batteryIsCharging
         self.batteryTimeDescription = batteryTimeDescription
+        self.batteryDetails = batteryDetails
+        self.topEnergyConsumers = topEnergyConsumers
         self.networkName = networkName
         self.networkConnectionType = networkConnectionType
         self.wifiSecurityLabel = wifiSecurityLabel

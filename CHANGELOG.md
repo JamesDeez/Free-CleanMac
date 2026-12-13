@@ -2,6 +2,14 @@
 
 All notable changes and development milestones for **Free CleanMac** are documented in this file.
 
+## [v1.2.0] - 2026-12-13
+### Added
+- **Battery & Energy Breakdown Drawer**:
+  - Clicking the **Battery** card in the Menu Bar popover smoothly glides out an anchored Tahoe Liquid Glass **Battery & Energy** panel to the left (phase-synced with the 9-color morphing backdrop and seamlessly swapping with the Network Speed Test drawer).
+  - Reads live **AppleSmartBattery** hardware telemetry via `IOKit` (real system power draw in Watts, remaining Watt-hours, battery health %, and cycle count).
+  - Groups running app helper processes into parent applications (e.g., Chrome Helpers → Google Chrome), ranks top energy consumers by active share & estimated **Watts**, converts each app's draw into **estimated battery hours/minutes of runtime cost**, and provides one-click **Quit** buttons for power-hungry apps.
+- Expanded verification test suite to **15 passing unit tests**.
+
 ## [v1.1.0] - 2026-12-11
 ### Added
 - **Real-Time Live Shield Dome**:

@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import IOKit
 import IOKit.ps
 import AppKit
 import CoreWLAN
@@ -21,10 +22,13 @@ public final class SystemMetricsCollector: @unchecked Sendable {
         let memory = sampleMemory()
         let disk = sampleDisk()
         let battery = sampleBattery()
+        let batteryDetails = sampleBatteryHardwareDetails(batteryPercent: battery.percent, isCharging: battery.isCharging)
         let network = sampleNetwork(now: now)
         let netInfo = sampleNetworkInfo()
         let drives = sampleExternalDrives()
-        let processes = includeTopProcesses ? sampleTopProcesses() : []
+        let (processes, energyConsumers) = includeTopProcesses
+            ? sampleProcessesAndEnergy(batteryDetails: batteryDetails)
+            : ([], [])
 
         return SystemMetricsSnapshot(
             timestamp: now,
@@ -43,6 +47,8 @@ public final class SystemMetricsCollector: @unchecked Sendable {
             batteryPercent: battery.percent,
             batteryIsCharging: battery.isCharging,
             batteryTimeDescription: battery.timeDescription,
+            batteryDetails: batteryDetails,
+            topEnergyConsumers: energyConsumers,
             networkName: netInfo.name,
             networkConnectionType: netInfo.connectionType,
             wifiSecurityLabel: netInfo.securityLabel,
@@ -395,9 +401,146 @@ public final class SystemMetricsCollector: @unchecked Sendable {
         return (dIn / dt, dOut / dt, totalIn, totalOut)
     }
 
-    // MARK: - Top Processes
+    // MARK: - AppleSmartBattery Hardware Power Details (IOKit)
 
-    private func sampleTopProcesses(limit: Int = 8) -> [ProcessSnapshot] {
+    private func sampleBatteryHardwareDetails(batteryPercent: Int?, isCharging: Bool) -> BatteryHealthDetails {
+        let matching = IOServiceMatching("AppleSmartBattery")
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        guard service != 0 else {
+            let pct = Double(batteryPercent ?? 100) / 100.0
+            let fullWh = 70.0
+            return BatteryHealthDetails(
+                powerDrawWatts: 10.0,
+                remainingWh: fullWh * pct,
+                fullCapacityWh: fullWh,
+                cycleCount: nil,
+                healthPercent: nil,
+                isExternalPower: isCharging
+            )
+        }
+        defer { IOObjectRelease(service) }
+
+        var propsRef: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let dict = propsRef?.takeRetainedValue() as? [String: Any] else {
+            return .empty
+        }
+
+        let voltageMV = (dict["Voltage"] as? NSNumber)?.doubleValue ?? 11_400.0
+        let voltageV = max(9.0, voltageMV / 1000.0)
+
+        let rawAmperage = (dict["InstantAmperage"] as? NSNumber)?.int64Value
+            ?? (dict["Amperage"] as? NSNumber)?.int64Value
+            ?? 0
+        let externalConnected = (dict["ExternalConnected"] as? Bool) ?? isCharging
+
+        // While discharging, Amperage is negative; abs(mA) * V / 1000 = real system draw in Watts
+        let measuredWatts: Double
+        if !externalConnected && rawAmperage < 0 {
+            measuredWatts = min(140.0, max(2.5, (Double(-rawAmperage) / 1000.0) * voltageV))
+        } else if rawAmperage != 0 && !externalConnected {
+            measuredWatts = min(140.0, max(2.5, (Double(abs(rawAmperage)) / 1000.0) * voltageV))
+        } else {
+            // While plugged into AC, estimate typical active power draw from battery capacity/idle baseline
+            measuredWatts = 11.5
+        }
+
+        let rawCurrentMAh = (dict["AppleRawCurrentCapacity"] as? NSNumber)?.doubleValue
+            ?? (dict["CurrentCapacity"] as? NSNumber)?.doubleValue
+            ?? 4_500.0
+        let rawMaxMAh = (dict["AppleRawMaxCapacity"] as? NSNumber)?.doubleValue
+            ?? (dict["MaxCapacity"] as? NSNumber)?.doubleValue
+            ?? 6_000.0
+        let designMAh = (dict["DesignCapacity"] as? NSNumber)?.doubleValue
+
+        let remainingWh = (rawCurrentMAh > 150 ? (rawCurrentMAh / 1000.0) * voltageV : 70.0 * (Double(batteryPercent ?? 100) / 100.0))
+        let fullWh = (rawMaxMAh > 150 ? (rawMaxMAh / 1000.0) * voltageV : 70.0)
+
+        let cycleCount = (dict["CycleCount"] as? NSNumber)?.intValue
+        let healthPercent: Int?
+        if let design = designMAh, design > 150, rawMaxMAh > 150 {
+            healthPercent = min(100, max(1, Int(round((rawMaxMAh / design) * 100.0))))
+        } else {
+            healthPercent = nil
+        }
+
+        return BatteryHealthDetails(
+            powerDrawWatts: measuredWatts,
+            remainingWh: remainingWh,
+            fullCapacityWh: fullWh,
+            cycleCount: cycleCount,
+            healthPercent: healthPercent,
+            isExternalPower: externalConnected
+        )
+    }
+
+    // MARK: - Top Processes & Per-App Energy Impact
+
+    public static func normalizeAppGroupName(fromExecutablePath path: String) -> String {
+        // If inside a `.app` bundle, extract the top-level `.app` name (groups Chrome Helpers -> Google Chrome!)
+        if let appRange = path.range(of: ".app/") {
+            let prefix = String(path[..<appRange.lowerBound])
+            let appName = URL(fileURLWithPath: prefix).lastPathComponent
+            if !appName.isEmpty {
+                return appName
+            }
+        }
+        let base = URL(fileURLWithPath: path).lastPathComponent
+        // Group common helper suffixes cleanly
+        for suffix in [" Helper (Renderer)", " Helper (GPU)", " Helper (Plugin)", " Helper", " Networking", " Web Content"] {
+            if base.hasSuffix(suffix) {
+                let trimmed = String(base.dropLast(suffix.count))
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return base
+    }
+
+    /// Computes each app's estimated Watt draw and how many hours of battery life it consumes.
+    public static func computeEnergyConsumers(
+        groupedCPU: [(name: String, cpu: Double, count: Int, bundleID: String?, appURL: URL?, canQuit: Bool)],
+        batteryDetails: BatteryHealthDetails,
+        limit: Int = 8
+    ) -> [EnergyConsumerItem] {
+        let activeItems = groupedCPU.filter { $0.cpu >= 0.3 }.sorted { $0.cpu > $1.cpu }
+        guard !activeItems.isEmpty else { return [] }
+
+        let totalCPU = activeItems.reduce(0.0) { $0 + $1.cpu }
+        let totalSystemWatts = max(4.5, batteryDetails.powerDrawWatts)
+        // Roughly 62% of active laptop draw scales with CPU/GPU app workload; ~38% is display & SoC idle baseline
+        let baselineWatts = max(2.8, totalSystemWatts * 0.38)
+        let workloadWatts = max(1.5, totalSystemWatts - baselineWatts)
+        let referenceWh = batteryDetails.remainingWh > 2.0 ? batteryDetails.remainingWh : max(50.0, batteryDetails.fullCapacityWh)
+
+        let projectedCurrentHours = referenceWh / totalSystemWatts
+
+        return activeItems.prefix(limit).map { entry in
+            let share = totalCPU > 0 ? (entry.cpu / totalCPU) : 0
+            // Also dampen share when overall system CPU is nearly idle (< 25%) so idle apps don't claim huge Watts
+            let activityFactor = min(1.0, totalCPU / 35.0)
+            let appWatts = workloadWatts * share * activityFactor
+            let wattsWithoutApp = max(baselineWatts, totalSystemWatts - appWatts)
+            let hoursWithoutApp = referenceWh / wattsWithoutApp
+            let hoursCost = max(0, hoursWithoutApp - projectedCurrentHours)
+
+            return EnergyConsumerItem(
+                appName: entry.name,
+                bundleIdentifier: entry.bundleID,
+                appURL: entry.appURL,
+                cpuPercent: entry.cpu,
+                energySharePercent: min(100, share * 100.0),
+                estimatedWatts: appWatts,
+                estimatedBatteryHoursImpact: hoursCost,
+                processCount: entry.count,
+                canQuit: entry.canQuit
+            )
+        }
+    }
+
+    private func sampleProcessesAndEnergy(
+        batteryDetails: BatteryHealthDetails,
+        limit: Int = 8
+    ) -> ([ProcessSnapshot], [EnergyConsumerItem]) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/ps")
         proc.arguments = ["-Arcwwwxo", "pid=,pcpu=,rss=,comm="]
@@ -406,13 +549,25 @@ public final class SystemMetricsCollector: @unchecked Sendable {
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
 
+        // Map running GUI apps by display name for icons & Quit button support
+        var guiAppsByName: [String: (bundleID: String?, url: URL?)] = [:]
+        let ownBundleID = Bundle.main.bundleIdentifier
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            let name = app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent
+            if let name {
+                guiAppsByName[name.lowercased()] = (app.bundleIdentifier, app.bundleURL)
+            }
+        }
+
         do {
             try proc.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
-            guard let text = String(data: data, encoding: .utf8) else { return [] }
+            guard let text = String(data: data, encoding: .utf8) else { return ([], []) }
 
-            var results: [ProcessSnapshot] = []
+            var topProcs: [ProcessSnapshot] = []
+            var grouped: [String: (displayName: String, cpu: Double, count: Int)] = [:]
+
             for line in text.split(separator: "\n") {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 let parts = trimmed.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
@@ -423,20 +578,45 @@ public final class SystemMetricsCollector: @unchecked Sendable {
                     continue
                 }
                 let rawComm = String(parts[3])
-                let appName = URL(fileURLWithPath: rawComm).lastPathComponent
-                results.append(
-                    ProcessSnapshot(
-                        id: pid,
-                        name: appName,
-                        cpuPercent: cpu,
-                        memoryMB: rssKB / 1024.0
+                let procName = URL(fileURLWithPath: rawComm).lastPathComponent
+
+                if topProcs.count < limit {
+                    topProcs.append(
+                        ProcessSnapshot(
+                            id: pid,
+                            name: procName,
+                            cpuPercent: cpu,
+                            memoryMB: rssKB / 1024.0
+                        )
                     )
-                )
-                if results.count >= limit { break }
+                }
+
+                if cpu >= 0.1 {
+                    let groupName = Self.normalizeAppGroupName(fromExecutablePath: rawComm)
+                    let key = groupName.lowercased()
+                    if let existing = grouped[key] {
+                        grouped[key] = (existing.displayName, existing.cpu + cpu, existing.count + 1)
+                    } else {
+                        grouped[key] = (groupName, cpu, 1)
+                    }
+                }
             }
-            return results
+
+            let groupedList: [(name: String, cpu: Double, count: Int, bundleID: String?, appURL: URL?, canQuit: Bool)] =
+                grouped.values.map { item in
+                    let match = guiAppsByName[item.displayName.lowercased()]
+                    let canQuit = (match?.bundleID != nil) && (match?.bundleID != ownBundleID) && (match?.bundleID != "com.apple.finder")
+                    return (item.displayName, item.cpu, item.count, match?.bundleID, match?.url, canQuit)
+                }
+
+            let energy = Self.computeEnergyConsumers(
+                groupedCPU: groupedList,
+                batteryDetails: batteryDetails,
+                limit: 7
+            )
+            return (topProcs, energy)
         } catch {
-            return []
+            return ([], [])
         }
     }
 }
